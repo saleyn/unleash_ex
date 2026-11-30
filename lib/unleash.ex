@@ -167,6 +167,15 @@ defmodule Unleash do
         if f, do: Config.metrics_module().add_metric({f, result})
         {result, %{feature_name: feature_name, reason: :compiled_eval, enabled: f && f.enabled}}
     end
+  rescue
+    # Unleash.CompiledFeatures is not loaded (e.g. purged by hand): never fail
+    # the caller's request over a flag lookup.
+    e in UndefinedFunctionError ->
+      if e.module == Unleash.CompiledFeatures do
+        {default, %{reason: :feature_not_found}}
+      else
+        reraise e, __STACKTRACE__
+      end
   end
 
   @doc """

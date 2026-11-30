@@ -28,13 +28,14 @@ defmodule Unleash.FeatureCompiler do
   def compile_all(features) do
     module_ast = generate_module(features)
 
-    # soft_purge avoids killing processes still executing in the old module;
-    # if any process is mid-call it simply no-ops and :code.delete will
-    # move current → old safely (BEAM allows calling old code).
+    # Load the new version over the current one, without :code.delete first.
+    # The load makes current → old and new → current in one step, so a
+    # concurrent caller always finds the module loaded. Deleting first left a
+    # window with no current code in which every call raised
+    # UndefinedFunctionError. soft_purge drops the previous old version unless
+    # a process is still running it.
     :code.soft_purge(@compiled_module)
-    :code.delete(@compiled_module)
-
-    Module.create(@compiled_module, module_ast, Macro.Env.location(__ENV__))
+    redefine_module(module_ast)
 
     # Store feature structs in persistent_term for get_variant access
     Enum.each(features, fn f ->
@@ -81,6 +82,19 @@ defmodule Unleash.FeatureCompiler do
   @spec compiled?() :: boolean()
   def compiled? do
     :persistent_term.get(:unleash_features_compiled, false)
+  end
+
+  # Replacing a loaded module is intended here, so silence the
+  # "redefining module" warning it would print on every flag change.
+  defp redefine_module(module_ast) do
+    ignore_conflict = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      Module.create(@compiled_module, module_ast, Macro.Env.location(__ENV__))
+    after
+      Code.put_compiler_option(:ignore_module_conflict, ignore_conflict)
+    end
   end
 
   # -- AST generation --
